@@ -9,13 +9,12 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/google/uuid"
 	"github.com/super-phenix/superphenix/internal/superphenix-api/internal/azversion"
 	"github.com/super-phenix/superphenix/internal/superphenix-api/internal/db/model"
 	"github.com/super-phenix/superphenix/internal/superphenix-api/pkg/config"
 	httpError "github.com/super-phenix/superphenix/pkg/utils/error"
 	"github.com/super-phenix/superphenix/pkg/utils/validation"
-
-	"github.com/google/uuid"
 )
 
 // fakeResolver returns fixed AZ versions, or err when set.

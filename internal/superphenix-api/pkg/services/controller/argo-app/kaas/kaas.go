@@ -2,6 +2,7 @@ package kaas
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -25,6 +26,10 @@ import (
 )
 
 var nodeGroupNameRegex = regexp.MustCompile("^[a-zA-Z0-9]([-a-zA-Z0-9]*[a-zA-Z0-9])?$")
+
+// ErrInvalidGpu prefixes the GPU validation errors of a node group. Unlike other
+// values errors, its message is returned to the client.
+var ErrInvalidGpu = errors.New("invalid gpu")
 
 // azDomainValues returns the configured azDomains map, or nil when empty.
 func azDomainValues(cfg map[string]any) map[string]any {
@@ -127,7 +132,7 @@ func CreateKaaSAppValues(ctx context.Context, localId, location string, spec Kaa
 			interfaces = append(interfaces, Interface{Subnet: subnet.Id})
 		}
 
-		err = parseNodeGroup(instances, group, interfaces)
+		err = parseNodeGroup(instances, group, interfaces, kaasConfig.GpuClasses)
 		if err != nil {
 			log.Error().Err(err).
 				Str("localId", localId).
@@ -338,6 +343,9 @@ func CreateArgoApp(
 	values, gtr, err := CreateKaaSAppValues(ctx, localId, az.Code, spec, kaasConfig, oldSpec)
 	if err != nil {
 		log.Err(err).Msg("Failed to create app values")
+		if errors.Is(err, ErrInvalidGpu) {
+			return argo.CreateAppInfo{}, nil, err
+		}
 		return argo.CreateAppInfo{}, nil, fmt.Errorf("failed to create app values: %w", err)
 	}
 
@@ -345,6 +353,9 @@ func CreateArgoApp(
 	helmParams.WriteString(fmt.Sprintf("--set location=%s  --set organizationID=%s  --set projectID=%s", az.Code, metadata.OrgId, metadata.ProjectId))
 	for _, class := range kaasConfig.StorageClasses {
 		helmParams.WriteString(fmt.Sprintf("  --set storageClassMapping.%s=%s", class.Shortname, class.Fullname))
+	}
+	for _, class := range kaasConfig.GpuClasses {
+		fmt.Fprintf(&helmParams, "  --set deviceMapping.%s=%s", class.Name, class.DeviceName)
 	}
 
 	appName := fmt.Sprintf("%s-%s", KaasPrefix, metadata.GetResourceEffectiveID())
@@ -375,8 +386,25 @@ func CreateArgoApp(
 	}, gtr, nil
 }
 
+// validateGpus checks the GPU classes requested for a node group against the
+// classes of the AZ.
+func validateGpus(group Group, gpuClasses []GpuClassMapping) error {
+	if len(group.Gpu) > maxGpusPerWorker {
+		return fmt.Errorf("%w: %d gpus requested for group '%s', at most %d allowed", ErrInvalidGpu, len(group.Gpu), group.Name, maxGpusPerWorker)
+	}
+	for _, gpu := range group.Gpu {
+		if gpu.Device == "" {
+			return fmt.Errorf("%w: empty class for group '%s'", ErrInvalidGpu, group.Name)
+		}
+		if !slices.ContainsFunc(gpuClasses, func(c GpuClassMapping) bool { return c.Name == gpu.Device }) {
+			return fmt.Errorf("%w: unknown class %q for group '%s'", ErrInvalidGpu, gpu.Device, group.Name)
+		}
+	}
+	return nil
+}
+
 // parseNodeGroup validates a node group and adds it to the instances map.
-func parseNodeGroup(instances map[string]Instance, group Group, interfaces []Interface) error {
+func parseNodeGroup(instances map[string]Instance, group Group, interfaces []Interface, gpuClasses []GpuClassMapping) error {
 	if group.Version < 0 {
 		return fmt.Errorf("version must be equals or greater than 0")
 	}
@@ -393,6 +421,10 @@ func parseNodeGroup(instances map[string]Instance, group Group, interfaces []Int
 
 	storage := resource.MustParse(fmt.Sprintf(quantityFormat, group.BootDiskSize))
 
+	if err := validateGpus(group, gpuClasses); err != nil {
+		return err
+	}
+
 	instances[group.Name] = Instance{
 		Deployment: Deployment{
 			Replicas: group.Replicas,
@@ -403,6 +435,7 @@ func parseNodeGroup(instances map[string]Instance, group Group, interfaces []Int
 			Cores:      group.Cpu,
 			Memory:     group.Memory,
 			Interfaces: interfaces,
+			Gpus:       group.Gpu,
 			BootDisk: BootDisk{
 				Storage:          storage.String(),
 				StorageClassName: group.StorageClass,
@@ -466,6 +499,7 @@ func isSameGroup(g1, g2 Group) bool {
 		g1.BootDiskSize != g2.BootDiskSize ||
 		g1.StorageClass != g2.StorageClass ||
 		g1.Name != g2.Name ||
+		!slices.Equal(g1.Gpu, g2.Gpu) ||
 		len(g1.Subnets) != len(g2.Subnets) {
 		return false
 	}

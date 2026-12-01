@@ -808,6 +808,15 @@ func (h *Service) GetKaaSKubeConfig(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(body)
 }
 
+// argoAppErrorMsg returns the client message for a CreateArgoApp error: GPU
+// validation errors are detailed, the others stay generic.
+func argoAppErrorMsg(err error) string {
+	if errors.Is(err, argokaas.ErrInvalidGpu) {
+		return err.Error()
+	}
+	return http.StatusText(http.StatusBadRequest)
+}
+
 // getKaaSConfig fetch the AZ specific configuration
 func getKaaSConfig(ctx context.Context, az config.AZConfig, orgId, projectId string) (argokaas.KaaSConfig, error) {
 	log := logger.GetLogger(ctx)
